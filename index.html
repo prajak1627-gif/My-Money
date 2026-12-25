@@ -832,11 +832,6 @@
 
     <!-- ============ PAGE: DASHBOARD ============ -->
     <div class="page active" id="page-dashboard">
-      <div class="period-select-row">
-        <select id="periodSelect"></select>
-        <button class="period-close-btn" id="btnClosePeriod">✂️ ตัดรอบ</button>
-      </div>
-
       <div class="dash-grid">
         <div class="dash-col-main">
           <div class="section">
@@ -912,16 +907,11 @@
       <div style="height:16px"></div>
     </div>
 
-    <!-- ============ PAGE: MORE (categories + periods) ============ -->
+    <!-- ============ PAGE: MORE (categories) ============ -->
     <div class="page" id="page-more">
       <div class="section" style="padding-top:16px;">
         <h2 style="font-size:19px;">เพิ่มเติม</h2>
       </div>
-      <div class="segmented">
-        <button class="seg-btn active" data-seg="categories">หมวดหมู่</button>
-        <button class="seg-btn" data-seg="periods">รอบบัญชี</button>
-      </div>
-
       <div id="more-categories">
         <div class="section">
           <div class="section-title">หมวดรายจ่าย</div>
@@ -936,15 +926,6 @@
         </div>
       </div>
 
-      <div id="more-periods" style="display:none;">
-        <div class="section">
-          <div class="section-title">รอบบัญชีทั้งหมด</div>
-          <div class="list-card" id="periodsList"></div>
-        </div>
-        <div class="fab-add-row">
-          <button class="btn-outline-add" id="btnAddPeriod">+ เพิ่มรอบบัญชีใหม่</button>
-        </div>
-      </div>
       <div class="section">
         <div class="section-title">บัญชีผู้ใช้</div>
         <div class="card">
@@ -1030,7 +1011,7 @@ const STATE = {
   periods: [],
   currentPeriodId: null,
   currentPage: 'dashboard',
-  filters: { type: 'all', walletId: '', categoryId: '', periodId: '', dateStart: '', dateEnd: '' },
+  filters: { type: 'all', walletId: '', categoryId: '', dateStart: '', dateEnd: '' },
   editing: null // { kind, id }
 };
 
@@ -1085,11 +1066,11 @@ const mapTx_ = r => ({ ID: r.id, Date: new Date(r.date), Type: r.type, WalletID:
 const sortPeriods_ = list => list.slice().sort((a, b) => new Date(b.startDate) - new Date(a.startDate));
 
 async function loadAll_() {
-  const [w, c, p, t] = await Promise.all([dbAll_('wallets'), dbAll_('categories'), dbAll_('periods'), dbAll_('transactions')]);
+  const [w, c, t] = await Promise.all([dbAll_('wallets'), dbAll_('categories'), dbAll_('transactions')]);
   return {
     wallets: w.map(mapWallet_),
     categories: c.map(mapCategory_),
-    periods: sortPeriods_(p.map(mapPeriod_)),
+    periods: [],
     txs: t.map(mapTx_)
   };
 }
@@ -1301,25 +1282,15 @@ function computeTransactions_(filters, wallets, categories, allTxRaw) {
   return mapped;
 }
 
-function findPeriodIdForDate_(dateObj, periods) {
-  const d = new Date(dateObj);
-  // ลำดับเดียวกับชีตเดิม: เรียงตามเวลาสร้าง (periods ที่ส่งเข้ามายังไม่ถูกเรียงใหม่)
-  for (const p of periods) {
-    const start = new Date(p.start_date);
-    const end = p.end_date ? new Date(p.end_date) : null;
-    if (d >= start && (!end || d <= end)) return p.id;
-  }
-  return '';
-}
-
 const SUPABASE_API_ = {
   async getInitialData() {
-    const [w, c, p] = await Promise.all([dbAll_('wallets'), dbAll_('categories'), dbAll_('periods')]);
-    return { wallets: w.map(mapWallet_), categories: c.map(mapCategory_), periods: sortPeriods_(p.map(mapPeriod_)) };
+    const [w, c] = await Promise.all([dbAll_('wallets'), dbAll_('categories')]);
+    return { wallets: w.map(mapWallet_), categories: c.map(mapCategory_), periods: [] };
   },
   async getDashboardData(periodId) {
     const a = await loadAll_();
-    return computeDashboard_(periodId, a.wallets, a.categories, a.periods, a.txs);
+    // ไม่มีรอบบัญชีแล้ว: สรุปจากรายการทั้งหมด
+    return computeDashboard_(null, a.wallets, a.categories, [], a.txs);
   },
   async getWalletCategoryBreakdown(periodId) {
     return (await SUPABASE_API_.getDashboardData(periodId)).walletBreakdown;
@@ -1373,60 +1344,21 @@ const SUPABASE_API_ = {
     return true;
   },
 
-  async getPeriods() { return sortPeriods_((await dbAll_('periods')).map(mapPeriod_)); },
-  async addPeriod(data) {
-    const id = newId_();
-    const { error } = await getSb().from('periods').insert({
-      id, name: data.name,
-      start_date: (data.startDate ? new Date(data.startDate) : new Date()).toISOString(),
-      end_date: data.endDate ? new Date(data.endDate).toISOString() : null,
-      status: data.status || 'active'
-    });
-    dbFail_(error);
-    return id;
-  },
-  async updatePeriod(id, data) {
-    const patch = { name: data.name, end_date: data.endDate ? new Date(data.endDate).toISOString() : null, status: data.status || 'active' };
-    if (data.startDate) patch.start_date = new Date(data.startDate).toISOString();
-    const { error } = await getSb().from('periods').update(patch).eq('id', id);
-    dbFail_(error);
-    return true;
-  },
-  // ตัดรอบบัญชี: ปิดรอบปัจจุบัน แล้วเปิดรอบใหม่ต่อจากวันถัดไป
-  async closePeriodAndStartNew(id, endDate, newPeriodName) {
-    const end = endDate ? new Date(endDate) : new Date();
-    const { error } = await getSb().from('periods').update({ end_date: end.toISOString(), status: 'closed' }).eq('id', id);
-    dbFail_(error);
-    const nextStart = new Date(end);
-    nextStart.setDate(nextStart.getDate() + 1);
-    const monthYear = new Intl.DateTimeFormat('th-TH-u-ca-gregory', { month: 'long', year: 'numeric' }).format(nextStart);
-    return SUPABASE_API_.addPeriod({ name: newPeriodName || ('รอบเดือน ' + monthYear), startDate: nextStart, endDate: '', status: 'active' });
-  },
-  async deletePeriod(id) {
-    const { error } = await getSb().from('periods').delete().eq('id', id);
-    dbFail_(error, 'ลบไม่ได้ เนื่องจากมีรายการที่ผูกกับรอบบัญชีนี้อยู่');
-    return true;
-  },
-
   async addTransaction(data) {
-    const periods = await dbAll_('periods');
     const id = newId_();
     const date = data.date ? new Date(data.date) : new Date();
-    const periodId = data.periodId || findPeriodIdForDate_(date, periods);
     const { error } = await getSb().from('transactions').insert({
       id, date: date.toISOString(), type: data.type, wallet_id: data.walletId, category_id: data.categoryId,
-      amount: Number(data.amount) || 0, note: data.note || '', period_id: periodId || null
+      amount: Number(data.amount) || 0, note: data.note || ''
     });
     dbFail_(error);
     return id;
   },
   async updateTransaction(id, data) {
-    const periods = await dbAll_('periods');
     const date = data.date ? new Date(data.date) : new Date();
-    const periodId = data.periodId || findPeriodIdForDate_(date, periods);
     const { error } = await getSb().from('transactions').update({
       date: date.toISOString(), type: data.type, wallet_id: data.walletId, category_id: data.categoryId,
-      amount: Number(data.amount) || 0, note: data.note || '', period_id: periodId || null
+      amount: Number(data.amount) || 0, note: data.note || ''
     }).eq('id', id);
     dbFail_(error);
     return true;
@@ -1477,16 +1409,13 @@ function fmtDateInput(iso) {
 }
 
 /* ---------- init ---------- */
-const DASH_CACHE_KEY = 'mymoney_dashboard_v1';
+const DASH_CACHE_KEY = 'mymoney_dashboard_v2';
 function loadDashCache() { try { return JSON.parse(localStorage.getItem(DASH_CACHE_KEY)); } catch (e) { return null; } }
 function saveDashCache(d) { try { localStorage.setItem(DASH_CACHE_KEY, JSON.stringify(d)); } catch (e) {} }
 
 function hydrateFromDashboard(d) {
   if (d.wallets) STATE.wallets = d.wallets;
   if (d.categories) STATE.categories = d.categories;
-  if (d.periods) STATE.periods = d.periods;
-  STATE.currentPeriodId = d.currentPeriod ? d.currentPeriod.id : (STATE.periods[0] ? STATE.periods[0].id : null);
-  renderPeriodSelect();
   applyDashboardData(d);
 }
 
@@ -1591,15 +1520,6 @@ function bindNav() {
   });
   document.getElementById('btnQuickAdd').addEventListener('click', () => openTransactionForm());
 
-  document.querySelectorAll('.seg-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      const seg = btn.dataset.seg;
-      document.getElementById('more-categories').style.display = seg === 'categories' ? '' : 'none';
-      document.getElementById('more-periods').style.display = seg === 'periods' ? '' : 'none';
-    });
-  });
 }
 
 function showPage(name) {
@@ -1618,14 +1538,8 @@ function bindGlobalHandlers() {
   document.getElementById('overlay').addEventListener('click', (e) => {
     if (e.target.id === 'overlay') closeSheet();
   });
-  document.getElementById('periodSelect').addEventListener('change', (e) => {
-    STATE.currentPeriodId = e.target.value;
-    refreshDashboard();
-  });
-  document.getElementById('btnClosePeriod').addEventListener('click', openClosePeriodForm);
   document.getElementById('btnAddWallet').addEventListener('click', () => openWalletForm());
   document.getElementById('btnAddCategory').addEventListener('click', () => openCategoryForm());
-  document.getElementById('btnAddPeriod').addEventListener('click', () => openPeriodForm());
   document.getElementById('btnOpenFilter').addEventListener('click', openFilterSheet);
   document.getElementById('btnExportExcel').addEventListener('click', exportExcel);
   document.getElementById('btnExportPdf').addEventListener('click', exportPdf);
@@ -1646,10 +1560,9 @@ function closeSheet() {
  *  DASHBOARD
  * ============================================== */
 async function refreshDashboard() {
-  renderPeriodSelect();
   showLoading(true);
   try {
-    const data = await callServer('getDashboardData', STATE.currentPeriodId);
+    const data = await callServer('getDashboardData', null);
     applyDashboardData(data);
   } catch (e) {
     showToast('โหลดข้อมูลไม่สำเร็จ: ' + (e.message || e));
@@ -1659,12 +1572,7 @@ async function refreshDashboard() {
 }
 
 function applyDashboardData(data) {
-  if (data.currentPeriod && data.currentPeriod.status === 'active') saveDashCache(data);
-  if (data.currentPeriod) {
-    STATE.currentPeriodId = data.currentPeriod.id;
-    const sel = document.getElementById('periodSelect');
-    if (sel) sel.value = data.currentPeriod.id;
-  }
+  saveDashCache(data);
   document.getElementById('totalBalanceText').textContent = fmtMoney(data.totalBalance);
   renderWalletStrip(data.walletBalances);
   document.getElementById('statIncome').textContent = '฿' + fmtMoney(data.totalIncome);
@@ -1675,7 +1583,7 @@ function applyDashboardData(data) {
     renderWalletBreakdown(data.walletBreakdown);
   } else {
     // เซิร์ฟเวอร์ยังเป็นเวอร์ชันเก่า (ไม่ส่ง walletBreakdown มา) — ขอแยกอีกรอบเป็นตัวสำรอง
-    callServer('getWalletCategoryBreakdown', STATE.currentPeriodId)
+    callServer('getWalletCategoryBreakdown', null)
       .then(renderWalletBreakdown)
       .catch(() => {});
   }
@@ -1713,14 +1621,6 @@ function renderWalletBreakdown(breakdown) {
         ${rows}
       </div>
     `;
-  }).join('');
-}
-
-function renderPeriodSelect() {
-  const sel = document.getElementById('periodSelect');
-  sel.innerHTML = STATE.periods.map(p => {
-    const label = p.name + (p.status === 'active' ? ' (ปัจจุบัน)' : '');
-    return `<option value="${p.id}" ${p.id === STATE.currentPeriodId ? 'selected' : ''}>${escapeHtml(label)}</option>`;
   }).join('');
 }
 
@@ -1812,7 +1712,6 @@ async function renderAllTransactions() {
     if (f.type && f.type !== 'all') payload.type = f.type;
     if (f.walletId) payload.walletId = f.walletId;
     if (f.categoryId) payload.categoryId = f.categoryId;
-    if (f.periodId) payload.periodId = f.periodId;
     if (f.dateStart) payload.dateStart = f.dateStart;
     if (f.dateEnd) payload.dateEnd = f.dateEnd;
 
@@ -1830,7 +1729,7 @@ async function renderAllTransactions() {
 
 function renderFilterBadge() {
   const f = STATE.filters;
-  const count = ['walletId', 'categoryId', 'periodId', 'dateStart', 'dateEnd'].filter(k => f[k]).length;
+  const count = ['walletId', 'categoryId', 'dateStart', 'dateEnd'].filter(k => f[k]).length;
   const badge = document.getElementById('filterBadge');
   if (count > 0) {
     badge.style.display = 'inline-block';
@@ -1893,7 +1792,6 @@ function filterDescriptionText() {
   if (f.type && f.type !== 'all') parts.push(f.type === 'income' ? 'เฉพาะรายรับ' : 'เฉพาะรายจ่าย');
   if (f.walletId) { const w = STATE.wallets.find(x => x.id === f.walletId); if (w) parts.push('กระเป๋า: ' + w.name); }
   if (f.categoryId) { const c = STATE.categories.find(x => x.id === f.categoryId); if (c) parts.push('หมวดหมู่: ' + c.name); }
-  if (f.periodId) { const p = STATE.periods.find(x => x.id === f.periodId); if (p) parts.push('รอบบัญชี: ' + p.name); }
   if (f.dateStart) parts.push('ตั้งแต่ ' + fmtDateShort(f.dateStart));
   if (f.dateEnd) parts.push('ถึง ' + fmtDateShort(f.dateEnd));
   return parts.length ? parts.join(' · ') : 'ทุกรายการ';
@@ -2006,8 +1904,6 @@ function openFilterSheet() {
     `<option value="${w.id}" ${f.walletId === w.id ? 'selected' : ''}>${w.icon} ${escapeHtml(w.name)}</option>`).join('');
   const categoryOptions = `<option value="">ทั้งหมด</option>` + STATE.categories.map(c =>
     `<option value="${c.id}" ${f.categoryId === c.id ? 'selected' : ''}>${c.icon} ${escapeHtml(c.name)} (${c.type === 'income' ? 'รายรับ' : 'รายจ่าย'})</option>`).join('');
-  const periodOptions = `<option value="">ทั้งหมด</option>` + STATE.periods.map(p =>
-    `<option value="${p.id}" ${f.periodId === p.id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('');
 
   const body = `
     <div class="filter-grid">
@@ -2018,10 +1914,6 @@ function openFilterSheet() {
       <div class="field full">
         <label>หมวดหมู่</label>
         <select id="ffCategory">${categoryOptions}</select>
-      </div>
-      <div class="field full">
-        <label>รอบบัญชี</label>
-        <select id="ffPeriod">${periodOptions}</select>
       </div>
       <div class="field">
         <label>ตั้งแต่วันที่</label>
@@ -2042,7 +1934,6 @@ function openFilterSheet() {
   document.getElementById('btnApplyFilter').addEventListener('click', () => {
     STATE.filters.walletId = document.getElementById('ffWallet').value;
     STATE.filters.categoryId = document.getElementById('ffCategory').value;
-    STATE.filters.periodId = document.getElementById('ffPeriod').value;
     STATE.filters.dateStart = document.getElementById('ffDateStart').value;
     STATE.filters.dateEnd = document.getElementById('ffDateEnd').value;
     closeSheet();
@@ -2052,7 +1943,6 @@ function openFilterSheet() {
   document.getElementById('btnResetFilter').addEventListener('click', () => {
     STATE.filters.walletId = '';
     STATE.filters.categoryId = '';
-    STATE.filters.periodId = '';
     STATE.filters.dateStart = '';
     STATE.filters.dateEnd = '';
     closeSheet();
@@ -2275,11 +2165,10 @@ async function deleteWallet(id) {
 }
 
 /* ==============================================
- *  MORE PAGE — CATEGORIES + PERIODS
+ *  MORE PAGE — CATEGORIES
  * ============================================== */
 function renderMorePage() {
   renderCategoriesLists();
-  renderPeriodsList();
 }
 
 function catRowHtml(c) {
@@ -2379,131 +2268,6 @@ async function deleteCategory(id) {
   } finally {
     showLoading(false);
   }
-}
-
-/* ---------- Periods (ตัดรอบบัญชี) ---------- */
-function renderPeriodsList() {
-  const el = document.getElementById('periodsList');
-  el.innerHTML = STATE.periods.length ? STATE.periods.map(p => `
-    <div class="manage-row">
-      <div class="manage-badge" style="background:${p.status === 'active' ? '#2F7A56' : '#8A8A82'}">${p.status === 'active' ? '🟢' : '⚪️'}</div>
-      <div class="manage-info">
-        <div class="manage-name">${escapeHtml(p.name)}</div>
-        <div class="manage-sub">${fmtDateShort(p.startDate)} — ${p.endDate ? fmtDateShort(p.endDate) : 'ปัจจุบัน'}</div>
-      </div>
-      <div class="manage-actions">
-        <button class="icon-btn" onclick="openPeriodForm('${p.id}')">✏️</button>
-        <button class="icon-btn danger" onclick="deletePeriod('${p.id}')">🗑️</button>
-      </div>
-    </div>
-  `).join('') : '<div class="empty-state">ยังไม่มีรอบบัญชี</div>';
-}
-
-function openPeriodForm(id) {
-  const p = id ? STATE.periods.find(x => x.id === id) : null;
-  const body = `
-    <div class="field">
-      <label>ชื่อรอบบัญชี</label>
-      <input type="text" id="fPeriodName" placeholder="เช่น รอบเดือนกันยายน 2569" value="${p ? escapeAttr(p.name) : ''}">
-    </div>
-    <div class="field">
-      <label>วันที่เริ่มต้น</label>
-      <input type="date" lang="en-GB" id="fPeriodStart" value="${fmtDateInput(p ? p.startDate : null)}">
-    </div>
-    <div class="field">
-      <label>วันที่สิ้นสุด (เว้นว่างได้ถ้ายังไม่ปิดรอบ)</label>
-      <input type="date" lang="en-GB" id="fPeriodEnd" value="${p && p.endDate ? fmtDateInput(p.endDate) : ''}">
-    </div>
-    <button class="btn-primary" id="btnSavePeriod">${p ? 'บันทึกการแก้ไข' : 'เพิ่มรอบบัญชี'}</button>
-  `;
-  openSheet(p ? 'แก้ไขรอบบัญชี' : 'เพิ่มรอบบัญชีใหม่', body);
-
-  document.getElementById('btnSavePeriod').addEventListener('click', async () => {
-    const name = document.getElementById('fPeriodName').value.trim();
-    const startDate = document.getElementById('fPeriodStart').value;
-    const endDate = document.getElementById('fPeriodEnd').value;
-    if (!name) return showToast('กรุณาระบุชื่อรอบบัญชี');
-    if (!startDate) return showToast('กรุณาระบุวันที่เริ่มต้น');
-
-    showLoading(true);
-    try {
-      const status = endDate ? 'closed' : (p ? p.status : 'active');
-      if (p) {
-        await callServer('updatePeriod', p.id, { name, startDate, endDate, status });
-      } else {
-        await callServer('addPeriod', { name, startDate, endDate, status });
-      }
-      const fresh = await callServer('getInitialData');
-      STATE.periods = fresh.periods;
-      closeSheet();
-      showToast('บันทึกรอบบัญชีเรียบร้อย');
-      renderPeriodsList();
-      await refreshDashboard();
-    } catch (e) {
-      showToast('บันทึกไม่สำเร็จ: ' + (e.message || e));
-    } finally {
-      showLoading(false);
-    }
-  });
-}
-
-async function deletePeriod(id) {
-  if (!confirm('ต้องการลบรอบบัญชีนี้หรือไม่?')) return;
-  showLoading(true);
-  try {
-    await callServer('deletePeriod', id);
-    const fresh = await callServer('getInitialData');
-    STATE.periods = fresh.periods;
-    showToast('ลบรอบบัญชีแล้ว');
-    renderPeriodsList();
-    await refreshDashboard();
-  } catch (e) {
-    showToast(e.message || 'ลบไม่สำเร็จ');
-  } finally {
-    showLoading(false);
-  }
-}
-
-/* ---------- Close period (ตัดรอบ) from dashboard ---------- */
-function openClosePeriodForm() {
-  const current = STATE.periods.find(p => p.id === STATE.currentPeriodId);
-  if (!current) return showToast('ไม่พบรอบบัญชีปัจจุบัน');
-  if (current.status !== 'active') return showToast('รอบนี้ถูกปิดไปแล้ว');
-
-  const body = `
-    <p style="color:var(--ink-soft); font-size:13.5px; margin-top:0;">
-      ปิดรอบ "${escapeHtml(current.name)}" และเริ่มรอบบัญชีใหม่ต่อโดยอัตโนมัติ
-    </p>
-    <div class="field">
-      <label>วันที่ตัดรอบ (วันสุดท้ายของรอบนี้)</label>
-      <input type="date" lang="en-GB" id="fCutDate" value="${new Date().toISOString().slice(0, 10)}">
-    </div>
-    <div class="field">
-      <label>ชื่อรอบใหม่ (ไม่บังคับ)</label>
-      <input type="text" id="fNewPeriodName" placeholder="ปล่อยว่างเพื่อตั้งชื่ออัตโนมัติ">
-    </div>
-    <button class="btn-primary" id="btnConfirmClose">ยืนยันตัดรอบ</button>
-  `;
-  openSheet('ตัดรอบบัญชี', body);
-
-  document.getElementById('btnConfirmClose').addEventListener('click', async () => {
-    const cutDate = document.getElementById('fCutDate').value;
-    const newName = document.getElementById('fNewPeriodName').value.trim();
-    showLoading(true);
-    try {
-      const newId = await callServer('closePeriodAndStartNew', current.id, cutDate, newName);
-      const fresh = await callServer('getInitialData');
-      STATE.periods = fresh.periods;
-      STATE.currentPeriodId = newId;
-      closeSheet();
-      showToast('ตัดรอบบัญชีเรียบร้อย');
-      await refreshDashboard();
-    } catch (e) {
-      showToast('ตัดรอบไม่สำเร็จ: ' + (e.message || e));
-    } finally {
-      showLoading(false);
-    }
-  });
 }
 
 /* ---------- icon / color pickers ---------- */
