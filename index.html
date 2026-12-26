@@ -327,6 +327,32 @@
   table.ledger td.type-cell.income { color: var(--income); font-weight: 600; }
   table.ledger td.type-cell.expense { color: var(--expense); font-weight: 600; }
   table.ledger td.wallet-cell, table.ledger td.cat-cell { white-space: nowrap; }
+  /* ---------- Month bar + totals (หน้ารายการ) ---------- */
+  .month-bar { display: flex; align-items: center; gap: 8px; padding: 10px 20px 0; flex-wrap: wrap; }
+  .mb-btn {
+    border: 1px solid var(--line); background: var(--paper); color: var(--ink);
+    width: 38px; height: 38px; border-radius: 12px; font-size: 14px; cursor: pointer;
+  }
+  .mb-btn:hover { border-color: var(--gold); }
+  .mb-label {
+    flex: 0 1 auto; min-width: 150px; text-align: center; font-family: 'Noto Serif Thai', serif;
+    font-weight: 700; font-size: 15px; padding: 8px 14px; background: var(--paper);
+    border: 1px solid var(--line); border-radius: 12px;
+  }
+  .mb-label.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .tx-summary { display: flex; gap: 10px; padding: 12px 20px 0; }
+  .sum-card { flex: 1; background: var(--paper); border-radius: var(--radius-m); box-shadow: var(--shadow); padding: 10px 12px; min-width: 0; }
+  .sum-card span { display: block; font-size: 11.5px; color: var(--ink-soft); }
+  .sum-card b { display: block; font-family: 'Noto Serif Thai', serif; font-size: 15px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; }
+  .sum-card.income b { color: var(--income); }
+  .sum-card.expense b { color: var(--expense); }
+  .sum-card.net.neg b { color: var(--expense); }
+  .sum-note { padding: 6px 22px 0; font-size: 11.5px; color: var(--ink-soft); }
+  table.ledger tfoot td {
+    background: #F3F6F3; font-weight: 700; border-top: 2px solid var(--ink); border-bottom: none;
+    padding: 11px 10px; white-space: nowrap;
+  }
+  table.ledger tfoot td.num { font-family: 'Noto Serif Thai', serif; text-align: right; }
   .ledger-hint { font-size: 11.5px; color: var(--ink-soft); padding: 8px 16px 2px; }
 
   .filter-row { display: flex; gap: 8px; overflow-x: auto; padding: 4px 20px 2px; }
@@ -886,6 +912,15 @@
           <button class="tb-btn" id="btnExportPdf">📄 PDF</button>
         </div>
       </div>
+      <div class="month-bar">
+        <button class="mb-btn" id="btnMonthPrev" aria-label="เดือนก่อนหน้า">◀</button>
+        <div class="mb-label" id="monthLabel">ทุกเดือน</div>
+        <button class="mb-btn" id="btnMonthNext" aria-label="เดือนถัดไป">▶</button>
+        <button class="tb-btn" id="btnMonthAll">ทุกเดือน</button>
+        <button class="tb-btn" id="btnMonthNow">เดือนนี้</button>
+      </div>
+      <div class="tx-summary" id="txSummary"></div>
+      <div class="sum-note" id="txSummaryNote"></div>
       <div class="ledger-hint">เลื่อนซ้าย-ขวาเพื่อดูคอลัมน์เพิ่มเติม · แตะแถวเพื่อแก้ไข</div>
       <div class="section">
         <div class="ledger-card" id="allTxList"></div>
@@ -1011,7 +1046,7 @@ const STATE = {
   periods: [],
   currentPeriodId: null,
   currentPage: 'dashboard',
-  filters: { type: 'all', walletId: '', categoryId: '', dateStart: '', dateEnd: '' },
+  filters: { type: 'all', walletId: '', categoryId: '', dateStart: '', dateEnd: '', month: '' },
   editing: null // { kind, id }
 };
 
@@ -1543,6 +1578,10 @@ function bindGlobalHandlers() {
   document.getElementById('btnOpenFilter').addEventListener('click', openFilterSheet);
   document.getElementById('btnExportExcel').addEventListener('click', exportExcel);
   document.getElementById('btnExportPdf').addEventListener('click', exportPdf);
+  document.getElementById('btnMonthPrev').addEventListener('click', () => shiftMonth(-1));
+  document.getElementById('btnMonthNext').addEventListener('click', () => shiftMonth(1));
+  document.getElementById('btnMonthAll').addEventListener('click', () => setMonthFilter(''));
+  document.getElementById('btnMonthNow').addEventListener('click', () => setMonthFilter(ymNow_()));
 }
 
 /* ---------- sheet / modal ---------- */
@@ -1720,6 +1759,8 @@ async function renderAllTransactions() {
     renderTxFilterRow();
     renderFilterBadge();
     renderLedgerTable(list);
+    renderTxSummary(list);
+    updateMonthBar();
   } catch (e) {
     showToast('โหลดรายการไม่สำเร็จ: ' + (e.message || e));
   } finally {
@@ -1739,12 +1780,58 @@ function renderFilterBadge() {
   }
 }
 
+/* ---------- ดูรายเดือน + ยอดรวม ---------- */
+function pad2_(n) { return String(n).padStart(2, '0'); }
+function ymNow_() { const d = new Date(); return d.getFullYear() + '-' + pad2_(d.getMonth() + 1); }
+function monthBounds_(ym) {
+  const [y, m] = ym.split('-').map(Number);
+  const last = new Date(y, m, 0).getDate();
+  return { start: y + '-' + pad2_(m) + '-01', end: y + '-' + pad2_(m) + '-' + pad2_(last) };
+}
+function setMonthFilter(ym) {
+  const f = STATE.filters;
+  f.month = ym || '';
+  if (ym) { const b = monthBounds_(ym); f.dateStart = b.start; f.dateEnd = b.end; }
+  else { f.dateStart = ''; f.dateEnd = ''; }
+  renderAllTransactions();
+}
+function shiftMonth(delta) {
+  const f = STATE.filters;
+  if (!f.month) { setMonthFilter(ymNow_()); return; }
+  const [y, m] = f.month.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  setMonthFilter(d.getFullYear() + '-' + pad2_(d.getMonth() + 1));
+}
+function updateMonthBar() {
+  const f = STATE.filters;
+  const el = document.getElementById('monthLabel');
+  if (!el) return;
+  if (f.month) {
+    const [y, m] = f.month.split('-').map(Number);
+    el.textContent = new Intl.DateTimeFormat('th-TH-u-ca-gregory', { month: 'long', year: 'numeric' }).format(new Date(y, m - 1, 1));
+    el.classList.add('active');
+  } else {
+    el.textContent = (f.dateStart || f.dateEnd) ? 'ช่วงวันที่กำหนดเอง' : 'ทุกเดือน';
+    el.classList.remove('active');
+  }
+}
+function renderTxSummary(list) {
+  const s = summarizeTx(list);
+  document.getElementById('txSummary').innerHTML = `
+    <div class="sum-card income"><span>รวมรายรับ</span><b>฿${fmtMoney(s.income)}</b></div>
+    <div class="sum-card expense"><span>รวมรายจ่าย</span><b>฿${fmtMoney(s.expense)}</b></div>
+    <div class="sum-card net ${s.net < 0 ? 'neg' : ''}"><span>คงเหลือสุทธิ</span><b>฿${fmtMoney(s.net)}</b></div>`;
+  document.getElementById('txSummaryNote').textContent =
+    'คงเหลือสุทธิ = รายรับ − รายจ่าย ของ ' + s.count + ' รายการที่แสดง';
+}
+
 function renderLedgerTable(list) {
   const el = document.getElementById('allTxList');
   if (!list.length) {
     el.innerHTML = '<div class="empty-state"><div class="es-icon">🧾</div>ไม่มีรายการที่ตรงกับตัวกรอง</div>';
     return;
   }
+  const tot = summarizeTx(list);
   const rows = list.map(t => `
     <tr onclick="openTransactionForm('${t.id}')">
       <td>${t.rowNo}</td>
@@ -1775,6 +1862,15 @@ function renderLedgerTable(list) {
         </tr>
       </thead>
       <tbody>${rows}</tbody>
+      <tfoot>
+        <tr>
+          <td colspan="5">รวม ${tot.count} รายการ</td>
+          <td class="num income-cell">${fmtMoney(tot.income)}</td>
+          <td class="num expense-cell">${fmtMoney(tot.expense)}</td>
+          <td class="num">${fmtMoney(tot.net)}</td>
+          <td></td>
+        </tr>
+      </tfoot>
     </table>
   `;
 }
@@ -1936,6 +2032,8 @@ function openFilterSheet() {
     STATE.filters.categoryId = document.getElementById('ffCategory').value;
     STATE.filters.dateStart = document.getElementById('ffDateStart').value;
     STATE.filters.dateEnd = document.getElementById('ffDateEnd').value;
+    const mb = STATE.filters.month ? monthBounds_(STATE.filters.month) : null;
+    if (!mb || mb.start !== STATE.filters.dateStart || mb.end !== STATE.filters.dateEnd) STATE.filters.month = '';
     closeSheet();
     renderAllTransactions();
   });
@@ -1945,6 +2043,7 @@ function openFilterSheet() {
     STATE.filters.categoryId = '';
     STATE.filters.dateStart = '';
     STATE.filters.dateEnd = '';
+    STATE.filters.month = '';
     closeSheet();
     renderAllTransactions();
   });
